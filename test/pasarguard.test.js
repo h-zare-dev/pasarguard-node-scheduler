@@ -13,6 +13,7 @@ test('GET validates identity and returns only allowlisted fields', async () => {
     assert.equal(url, 'https://mock.example/api/node/66');
     assert.equal(request.headers['X-Api-Key'], 'mock-key');
     assert.equal(request.method, 'GET');
+    assert.equal(request.redirect, 'error');
     return response(node);
   });
   assert.deepEqual(await client.getNode(), {
@@ -34,5 +35,16 @@ test('PUT uses strictly partial payload; gets identity again before writing', as
   });
   assert.equal((await client.updateCoefficient(0)).usage_coefficient, 0);
   assert.deepEqual(methods, ['GET', 'PUT']);
-  await assert.rejects(client.updateCoefficient(2), /Unsupported/);
+  await assert.rejects(client.updateCoefficient(11), /Unsupported/);
+  await assert.rejects(client.updateCoefficient(-1), /Unsupported/);
+});
+
+test('panel credentials never enter URLs or error messages; missing URL fails closed', async () => {
+  const client = new PasarGuardClient({ ...config, panelBaseUrl: '' }, async () => {
+    throw new Error('network must not be called');
+  });
+  await assert.rejects(client.getNode(), /Panel URL not configured/);
+  const failing = new PasarGuardClient(config, async () => { throw new Error('raw panel secret'); });
+  await assert.rejects(failing.getNode(), (error) => !error.message.includes('raw panel secret') &&
+    !error.message.includes('mock-key'));
 });

@@ -7,6 +7,12 @@ test('SQLite settings and audit persist; confirmations are one-use, per-user and
   try {
     store.setSetting('automation_enabled', 'false');
     assert.equal(store.getSetting('automation_enabled'), 'false');
+    store.addAdmin(12345);
+    store.addAdmin(12345);
+    assert.deepEqual(store.listAdmins(), [12345]);
+    assert.equal(store.hasAdmin(12345), true);
+    store.removeAdmin(12345);
+    assert.equal(store.hasAdmin(12345), false);
     store.addAudit('test', 'coefficient', 'dry-run', '1 -> 0');
     assert.equal(store.recentAudit()[0].outcome, 'dry-run');
     const token = store.createConfirmation(123, 'disable', 1_000);

@@ -1,12 +1,13 @@
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { chmodSync, mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
 export class Store {
   constructor(filename) {
     if (filename !== ':memory:') mkdirSync(dirname(filename), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(filename);
+    if (filename !== ':memory:') chmodSync(filename, 0o600);
     this.db.exec(`
       PRAGMA journal_mode=WAL;
       PRAGMA busy_timeout=5000;
@@ -32,6 +33,10 @@ export class Store {
         delivered_at TEXT,
         attempts INTEGER NOT NULL DEFAULT 0
       );
+      CREATE TABLE IF NOT EXISTS admins (
+        user_id INTEGER PRIMARY KEY,
+        added_at TEXT NOT NULL
+      );
     `);
   }
 
@@ -43,6 +48,21 @@ export class Store {
     this.db.prepare(`INSERT INTO settings(key,value) VALUES(?,?)
       ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(key, String(value));
   }
+
+  hasAdmin(id) {
+    return Boolean(this.db.prepare('SELECT 1 FROM admins WHERE user_id=?').get(id));
+  }
+
+  listAdmins() {
+    return this.db.prepare('SELECT user_id FROM admins ORDER BY user_id').all().map((row) => row.user_id);
+  }
+
+  addAdmin(id) {
+    if (!Number.isSafeInteger(id) || id <= 0) throw new Error('Invalid Telegram user ID');
+    this.db.prepare('INSERT OR IGNORE INTO admins(user_id,added_at) VALUES(?,?)').run(id, new Date().toISOString());
+  }
+
+  removeAdmin(id) { this.db.prepare('DELETE FROM admins WHERE user_id=?').run(id); }
 
   addAudit(source, operation, outcome, detail = '') {
     this.db.prepare('INSERT INTO audit(created_at,source,operation,outcome,detail) VALUES(?,?,?,?,?)')

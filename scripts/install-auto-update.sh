@@ -15,9 +15,10 @@ if [[ "$(git -C "$app_dir" branch --show-current)" != main ]]; then
   echo 'Checkout main before enabling automatic updates' >&2
   exit 2
 fi
-if [[ "$(grep -c '^SCHEDULER_IMAGE=' "$app_dir/.env" || true)" != 1 ]] ||
-   ! grep -qx 'SCHEDULER_IMAGE=ghcr.io/h-zare-dev/pasarguard-node-scheduler:main' "$app_dir/.env"; then
-  echo 'Set SCHEDULER_IMAGE to the main GHCR image in .env first' >&2
+image_lines="$(grep -c '^SCHEDULER_IMAGE=' "$app_dir/.env" || true)"
+if [[ "$image_lines" -gt 1 ]] ||
+   { [[ "$image_lines" == 1 ]] && ! grep -qx 'SCHEDULER_IMAGE=ghcr.io/h-zare-dev/pasarguard-node-scheduler:main' "$app_dir/.env"; }; then
+  echo 'Use main GHCR image in .env (or omit SCHEDULER_IMAGE)' >&2
   exit 2
 fi
 

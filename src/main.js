@@ -1,13 +1,14 @@
 import { writeFileSync } from 'node:fs';
-import { loadConfig } from './config.js';
+import { loadBootstrap, loadRuntimeSettings } from './config.js';
 import { log } from './log.js';
 import { Store } from './store.js';
 import { PasarGuardClient } from './pasarguard.js';
 import { Scheduler } from './scheduler.js';
 import { TelegramBot } from './telegram.js';
 
-const config = loadConfig();
-const store = new Store(config.databasePath);
+const bootstrap = loadBootstrap();
+const store = new Store(bootstrap.databasePath);
+const config = loadRuntimeSettings(store, bootstrap);
 const panel = new PasarGuardClient(config);
 const abortController = new AbortController();
 let timer;
@@ -18,7 +19,12 @@ const scheduler = new Scheduler({
   config, store, panel,
   notify: async (message) => bot.alert(message),
 });
-const bot = new TelegramBot({ config, store, scheduler });
+const bot = new TelegramBot({ config, store, scheduler, onIntervalChanged: () => armTimer() });
+
+function armTimer() {
+  clearInterval(timer);
+  timer = setInterval(() => { void tick(); }, config.checkIntervalMs);
+}
 
 async function tick() {
   if (busy || stopped) return;
@@ -50,8 +56,8 @@ async function shutdown() {
 process.on('SIGTERM', () => { void shutdown(); });
 process.on('SIGINT', () => { void shutdown(); });
 
-log('info', { event: 'scheduler-started', mode: config.dryRun ? 'dry-run' : 'live', nodeId: 66,
+log('info', { event: 'scheduler-started', mode: config.dryRun ? 'dry-run' : 'live', nodeId: config.target.id,
   timezone: config.timezone, intervalMs: config.checkIntervalMs });
 await tick();
-timer = setInterval(() => { void tick(); }, config.checkIntervalMs);
+armTimer();
 void bot.run(abortController.signal);
