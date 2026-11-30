@@ -1,6 +1,8 @@
+name: pasarguard-node-scheduler
+
 services:
   scheduler:
-    # GH Actions builds the image. The server only pulls a tested GHCR image.
+    # Pre-built and published by GitHub Actions; never build on the server.
     image: ${SCHEDULER_IMAGE:-ghcr.io/h-zare-dev/pasarguard-node-scheduler:main}
     restart: unless-stopped
     init: true
@@ -10,7 +12,7 @@ services:
     environment:
       DATABASE_PATH: /data/scheduler.sqlite
     volumes:
-      - ./data:/data
+      - scheduler_data:/data
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=16m
@@ -21,3 +23,7 @@ services:
     pids_limit: 128
     mem_limit: 256m
     # No host ports and no Docker socket. Outbound HTTPS only.
+
+volumes:
+  scheduler_data:
+    name: pasarguard-node-scheduler-data

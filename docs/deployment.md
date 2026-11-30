@@ -1,32 +1,30 @@
-# Deploy and operate PasarGuard Node Scheduler
+# Production deployment: GHCR image + Compose + `.env`
 
-Ubuntu with Docker Engine and Docker Compose v2 is required. The server pulls the tested GHCR image; **do not run `docker build` or install Node.js on the server**. The scheduler needs a PasarGuard API key scoped to `nodes.read` and `nodes.update`, and one private Telegram bot token. Nothing needs access to PasarGuard's database.
+GitHub Actions owns **all builds**. A production Ubuntu server only needs Docker Engine and Docker Compose v2; it does not need Git, Node.js, the project source, a Dockerfile or any build script. After each approved change to `main`, GitHub Actions tests the code, builds and publishes `ghcr.io/h-zare-dev/pasarguard-node-scheduler:main`. The operator **manually pulls** that image. There is no SSH auto-deploy, remote `git pull`, `docker build`, or systemd source updater.
 
-## New installation on `main`
+## Clean installation (new server)
+
+Keep precisely these two files under `/opt/pasarguard-scheduler`:
 
 ```bash
-cd /opt
-git clone --branch main https://github.com/h-zare-dev/pasarguard-node-scheduler.git
-cd /opt/pasarguard-node-scheduler
-mkdir -p data
-chown 1000:1000 data
-chmod 700 data
-cp .env.example .env
+install -d -m 700 /opt/pasarguard-scheduler
+cd /opt/pasarguard-scheduler
+curl -fsSL https://raw.githubusercontent.com/h-zare-dev/pasarguard-node-scheduler/main/compose.yaml -o compose.yaml
 nano .env
+chmod 600 .env
 ```
 
-Put **only these three credentials** in the server's untracked `.env` (never paste actual values in a public issue, chat or screenshot):
+`.env` needs only three bootstrap values:
 
 ```dotenv
-TELEGRAM_BOT_TOKEN=YOUR_TELEGRAM_BOT_TOKEN
-PANEL_API_KEY=YOUR_PASARGUARD_API_KEY
+TELEGRAM_BOT_TOKEN=YOUR_PRIVATE_TELEGRAM_BOT_TOKEN
+PANEL_API_KEY=YOUR_PRIVATE_PASARGUARD_API_KEY
 TELEGRAM_OWNER_ID=YOUR_NUMERIC_TELEGRAM_USER_ID
 ```
 
-The Owner ID must be numeric (`from.id`), not a username, and is always permitted. Bot token, PasarGuard API key and immutable Owner ID are **never editable or displayed in Telegram**. Changing any of these secrets requires editing `.env` locally and recreating the container. The app accepts `_FILE` variants for the two secrets if provisioned via a secure secrets mount. Optional Compose override: `SCHEDULER_IMAGE=ghcr.io/h-zare-dev/pasarguard-node-scheduler:development` for a development environment; `:main` is the default.
+Do not paste populated tokens into chat, shell history, screenshots or public issues. The PasarGuard API key needs only `nodes.read` and `nodes.update`. Both tokens and the immutable Owner ID remain server-only, not editable or visible in Telegram or SQLite. The application database and heartbeat are stored in the Docker-managed **named volume** `pasarguard-node-scheduler-data`, outside the two-file directory.
 
 ```bash
-chmod 600 .env
 docker compose config --quiet
 docker compose pull scheduler
 docker compose up -d --no-deps --wait scheduler
@@ -34,109 +32,112 @@ docker compose ps
 docker compose logs --tail=40 scheduler
 ```
 
-Expected on first start: `scheduler-started`, `mode:dry-run`, `telegram-polling-started`; no PasarGuard writes. Open the Telegram bot's **private** chat and send `/start` or `/settings`. Only the Owner sees `⚙️ Settings / Admins`.
+The new bot starts in **DRY-RUN** without a preset panel URL or target node. Open its private Telegram chat and send `/settings`. Configure the panel HTTPS origin, exact node ID/name/core, time zone, 24-hour time window, coefficients, polling interval, authorized admins and alert recipient. After validating the simulated behavior, the Owner can independently approve LIVE mode from `Settings → Mode → Enable LIVE`. LIVE requires verification of the configured PasarGuard node identity. Updates to panel/node/schedule always return to DRY-RUN.
 
-Configure from Telegram, in this order:
+The initial schedule defaults to `Asia/Tehran`, 02:00–07:00 coefficient `0` and the rest of the day coefficient `1`, with checks every 60 seconds. All operational values are changeable from Telegram and persist in SQLite.
 
-1. `Settings → Panel`: HTTPS panel origin, e.g. `https://panel.example.com` (no `/api` suffix).
-2. `Settings → Node`: the exact **ID,name,core ID** from PasarGuard (for example `66,IDDidicate-DE,1`). Fresh installs have no preset node and cannot enter LIVE until you choose one.
-3. `Settings → Schedule`: time zone, start/end times, night and normal coefficient, interval. Defaults: `Asia/Tehran`, `02:00–07:00`, `0/1`, 60 seconds.
-4. `Settings → Admins`: add/remove additional numeric Telegram user IDs. Additional admins can use status/control buttons but cannot change Settings. Each admin must first `/start` the bot to receive messages.
-5. `Settings → Alerts`: choose the Owner or another authorized admin as notification recipient.
-6. Test operational buttons while the bot displays `DRY-RUN` and inspect the panel; it **must not** change. Then, only when the Owner is ready, `Settings → Mode → Enable LIVE → Confirm`. This performs a fresh GET to verify the exact configured node identity before allowing any API writes.
+## Migrate `fair-bots` safely from the old Git checkout
 
-All edits require a single-use confirmation valid for 60 seconds. Changing a panel/node/schedule setting automatically switches back to `DRY-RUN`, requiring another deliberate LIVE approval. The bot never uses `.env` to store these settings after initial migration.
+**Read before proceeding:** the previous deployment has `/opt/pasarguard-node-scheduler/.env`, a bind-mounted `data/` directory, and a LIVE scheduler. The SQLite database must be migrated to the new named Docker volume. If the older image has not yet imported the legacy environment settings, those values must remain in `.env` for the **first startup of the upgraded image**. Otherwise current LIVE permissions and node/schedule settings may be lost.
 
-## Upgrade an existing LIVE installation (e.g. `fair-bots`)
+### A. Prepare a minimal runtime directory (do not delete old files)
 
-**Do not delete old `.env` settings before the new version has started once.** On its first launch the new version reads the previous `PANEL_BASE_URL`, node target, schedule, coefficients, old Telegram allowlist and alert recipient **once**, and stores them in existing `data/scheduler.sqlite`. Legacy LIVE mode transfers only if the original `.env` contains both `DRY_RUN=false` and `PRODUCTION_WRITE_CONFIRMATION=I_APPROVE_NODE_66_WRITES`; otherwise it starts safely in `DRY-RUN`. The existing API key remains in `.env` and never enters SQLite. The `data` directory must persist.
+```bash
+install -d -m 700 /opt/pasarguard-scheduler
+curl -fsSL https://raw.githubusercontent.com/h-zare-dev/pasarguard-node-scheduler/main/compose.yaml \
+  -o /opt/pasarguard-scheduler/compose.yaml
+cp -p /opt/pasarguard-node-scheduler/.env /opt/pasarguard-scheduler/.env
+chmod 600 /opt/pasarguard-scheduler/.env
+nano /opt/pasarguard-scheduler/.env
+```
 
-Before upgrading, verify the existing current coefficient and keep a copy of `.env` and `data/` **on the same server if you need recovery**. If the scheduler has already been running in LIVE, avoid a planned upgrade during the 02:00/07:00 changeover.
+Add `TELEGRAM_OWNER_ID=YOUR_NUMERIC_ID` if missing. **Keep the existing panel URL, node, schedule, and legacy LIVE confirmation values for this first run.** If the old file contains `SCHEDULER_IMAGE`, ensure it points to `ghcr.io/h-zare-dev/pasarguard-node-scheduler:main`, or remove that line. Other old settings are only used for one-time migration.
+
+### B. Stop the old container and migrate its SQLite data
+
+First check the source exists and inspect whether the destination volume has already been used:
+
+```bash
+test -f /opt/pasarguard-node-scheduler/data/scheduler.sqlite
+docker volume inspect pasarguard-node-scheduler-data 2>/dev/null || true
+```
+
+If the named volume already holds a database, **stop and inspect it rather than copying over it**. For a first migration to an absent/empty destination volume:
 
 ```bash
 cd /opt/pasarguard-node-scheduler
-git switch main
-git pull --ff-only
-nano .env
+docker compose stop scheduler
+docker volume create pasarguard-node-scheduler-data
+docker run --rm --user 0:0 \
+  -v /opt/pasarguard-node-scheduler/data:/from:ro \
+  -v pasarguard-node-scheduler-data:/to \
+  alpine:3.20 sh -ec \
+  'test -f /from/scheduler.sqlite; cp -a /from/. /to/; chown -R 1000:1000 /to; chmod 700 /to; chmod 600 /to/scheduler.sqlite'
 ```
 
-**Add `TELEGRAM_OWNER_ID=YOUR_NUMERIC_ID`**, leaving all existing settings/secret values in place for the **first startup**. Confirm the current `.env` has the desired approved `DRY_RUN` state. Then:
+The one-off Alpine container **copies** the stopped database and exits. It does not build the scheduler, expose a port or start a second bot. Do not remove the old directory yet: it is your local recovery copy during the cutover.
+
+### C. Start the GHCR image in the minimal directory
 
 ```bash
-chmod 600 .env
+cd /opt/pasarguard-scheduler
+docker compose config --quiet
 docker compose pull scheduler
-docker compose up -d --no-deps --wait scheduler
-docker compose logs --tail=40 scheduler
+docker compose up -d --no-deps --force-recreate --wait scheduler
+docker compose ps
+docker compose logs --tail=60 scheduler
 ```
 
-Open `/settings` in Telegram and check **all migrated values and LIVE/DRY-RUN mode**. Once the values are verified, you can simplify `.env` to exactly `TELEGRAM_BOT_TOKEN`, `PANEL_API_KEY` and `TELEGRAM_OWNER_ID` (plus optional `SCHEDULER_IMAGE` only when needed), then recreate the service to prove the database-backed configuration works:
+Check `/settings` in Telegram before removing any legacy env values. Confirm the actual panel URL, node identity, coefficients, schedule, admins, alerts and **LIVE/DRY-RUN** mode. The new code migrates legacy env settings to the copied SQLite database once. If the old bot was LIVE but the new bot is DRY-RUN, inspect the original LIVE confirmation in the old `.env` and enable LIVE deliberately from the Owner menu only after checking the target. Never run old and new bot containers simultaneously with the same Telegram token.
+
+### D. Reduce `.env` to three secrets and retire old source
+
+Only **after** the new bot is healthy and its settings are verified:
 
 ```bash
+cd /opt/pasarguard-scheduler
 nano .env
 chmod 600 .env
 docker compose up -d --no-deps --force-recreate --wait scheduler
 docker compose logs --tail=40 scheduler
 ```
 
-**Do not delete `data/scheduler.sqlite` or run `docker compose down -v`.** That database now contains your panel URL, target node, schedule, LIVE/DRY-RUN permission, admin IDs, audit and Telegram polling state. Without it you would have to configure the bot again. Removing other legacy `.env` lines *after migration* does not affect runtime settings. The three credentials stay server-side.
+Remove all old optional `PANEL_BASE_URL`, `DRY_RUN`, schedule, node and allowlist lines from the **new** `.env`, keeping `TELEGRAM_BOT_TOKEN`, `PANEL_API_KEY` and `TELEGRAM_OWNER_ID`. The database is already authoritative for everything else. This restart verifies that the new minimal file is sufficient.
 
-## Normal operation and manual updates (no auto-update required)
+The old `/opt/pasarguard-node-scheduler` checkout is no longer required for operation. **After** confirming the new runtime works (and after ensuring any old `pasarguard-scheduler-update.timer` is disabled), you can archive or separately remove that exact old directory. Do not delete the active `/opt/pasarguard-scheduler` directory or the Docker named volume. Deleting the old checkout also deletes its local source copy and old bind-mounted database; it cannot be recovered unless you retained a backup.
 
-For `fair-bots`, skip auto-update installation entirely. Review and merge changes to `main` yourself and then deploy only on demand:
+## Updates: pull only
+
+After a new successful `main` GitHub Actions release:
 
 ```bash
-cd /opt/pasarguard-node-scheduler
-git pull --ff-only
+cd /opt/pasarguard-scheduler
 docker compose pull scheduler
 docker compose up -d --no-deps --wait scheduler
 docker compose ps
-docker compose logs --tail=60 scheduler
+docker compose logs --tail=40 scheduler
 ```
 
-To pause all scheduler activity without affecting any other Docker service:
+No `git clone`, `git pull`, `docker build` or additional source files are needed. If Compose itself changes in a future release, download only the updated `compose.yaml` from the URL above. The named volume and `.env` persist across Docker image updates.
+
+GHCR must be readable by the server. For a private GitHub package, authenticate to GHCR with a **read-only** package token stored securely through Docker login, not in `.env` or GitHub source. The package can alternatively be made public.
+
+## Operations and rollback
 
 ```bash
-docker compose stop scheduler
-```
-
-**Important:** Stopping a LIVE scheduler during a special-rate window does not restore the normal coefficient on its own. Check the panel and restore the normal value manually if needed.
-
-## Optional one-minute server-side main auto-updater
-
-This is **optional** and currently **not needed on `fair-bots`**. On a host where you explicitly want automatic updates after your manual merge to `main`:
-
-```bash
-cd /opt/pasarguard-node-scheduler
-bash scripts/install-auto-update.sh
-systemctl list-timers --all pasarguard-scheduler-update.timer
-journalctl -u pasarguard-scheduler-update.service -n 40 --no-pager
-```
-
-The updater accepts the default `:main` GHCR image or one `SCHEDULER_IMAGE=...:main` line, verifies that the published Docker image revision matches the reviewed commit, and deploys only `scheduler` after a health check. It never changes `.env`, SQLite or LIVE approval. Don't activate the alternative GitHub Actions SSH deploy simultaneously.
-
-Stop auto-updates while keeping the bot running:
-
-```bash
-systemctl disable --now pasarguard-scheduler-update.timer
-```
-
-The GitHub Actions SSH deploy job is separately gated by `AUTO_DEPLOY_ENABLED=true`, reviewed GitHub environment secrets/variables and the exact published commit; it remains off by default. Both deployment paths preserve the database-backed mode and other settings.
-
-## Troubleshooting and safety
-
-```bash
+cd /opt/pasarguard-scheduler
 docker compose ps
-docker compose logs --tail=100 scheduler
-docker inspect --format '{{.State.Health.Status}}' "$(docker compose ps -q scheduler)"
+docker compose logs --tail=80 scheduler
+docker volume inspect pasarguard-node-scheduler-data
 ```
 
-- `Missing secret PANEL_API_KEY` or `TELEGRAM_BOT_TOKEN`: set it on the server in `.env` and recreate. **No secret can be fixed in Telegram.**
-- `TELEGRAM_OWNER_ID must be a positive integer`: add your numeric Telegram ID to `.env` and recreate.
-- No Telegram response: send `/start` to the correct bot's private chat. The Owner ID must match. Only one instance can poll each bot token.
-- `Panel URL not configured`: use `Settings → Panel`, then select/verify the target node, all while `DRY-RUN`.
-- `Node identity mismatch`: check the target ID, exact name and core ID in PasarGuard before enabling LIVE; mismatches fail closed.
-- HTTP 401/403: check the PasarGuard API key and the `nodes.read` / `nodes.update` permissions on the server.
-- Data permission errors: `data/` must remain writable by UID 1000 and mounted at `/data`; permissions should be 700 for the directory and 600 for SQLite.
-- If Telegram cannot deliver alerts, they stay in the SQLite outbox for retry; the API key is not included in notifications.
+To stop only this bot, use `docker compose stop scheduler`. A stopped LIVE scheduler **cannot restore** the normal coefficient at the scheduled boundary, so check PasarGuard and manually correct the coefficient if necessary.
 
-Switching to `DRY-RUN` prevents **future** writes but does not revert a previously changed coefficient. Disabling the node via Telegram is a separate, explicitly confirmed action that may affect connectivity.
+For a controlled image rollback, find the last known-good commit's immutable `:sha-...` tag in GHCR. Then run the old image just for this Compose invocation:
+
+```bash
+SCHEDULER_IMAGE=ghcr.io/h-zare-dev/pasarguard-node-scheduler:sha-YOUR_GOOD_COMMIT_SHA \
+  docker compose up -d --no-deps --wait scheduler
+```
+
+The Docker volume is **not** removed on rollback. Avoid downgrading across incompatible database migrations without checking schema compatibility; prefer a forward fix. Stop/review any old systemd auto-update timer because it is intentionally no longer supported by this source-free production deployment.

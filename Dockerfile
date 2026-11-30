@@ -3,6 +3,10 @@ FROM node:24-bookworm-slim
 ENV NODE_ENV=production
 WORKDIR /app
 
+# A newly created named Docker volume inherits this directory's ownership.
+# The container itself runs unprivileged with a read-only root filesystem.
+RUN mkdir -p /data && chown node:node /data && chmod 700 /data
+
 COPY --chown=node:node package.json ./
 COPY --chown=node:node src/ ./src/
 

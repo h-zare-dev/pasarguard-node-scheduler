@@ -1,124 +1,84 @@
-name: CI / GHCR / Deploy
+name: Test and publish GHCR image
 
 on:
   push:
-    branches: [main, development]
+    branches: [main]
   pull_request:
-    branches: [main, development]
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: scheduler-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
-    name: Tests and Docker validation
+    name: Validate source and Compose
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
-      - name: Syntax validation
+      - name: JavaScript syntax
         run: npm run check
-      - name: Unit and integration tests
+      - name: Unit, API and Telegram tests
         run: npm test
-      - name: Validate deploy script
-        run: |
-          bash -n scripts/deploy.sh
-          bash -n scripts/auto-update.sh
-          bash -n scripts/install-auto-update.sh
-          systemd-analyze verify systemd/pasarguard-scheduler-update.service systemd/pasarguard-scheduler-update.timer
-      - name: Validate production Compose model
+      - name: Verify deployment Compose file
         run: |
           cp .env.example .env
-          mkdir -p data
           docker compose config --quiet
-      - name: Build Docker image
-        run: docker build --tag pasarguard-node-scheduler:ci .
+          docker compose config --images | grep -Fx 'ghcr.io/h-zare-dev/pasarguard-node-scheduler:main'
+      - name: Verify image uses a remote GHCR reference and named data volume
+        run: |
+          ! grep -Eq '^[[:space:]]*build:' compose.yaml
+          grep -Fq 'scheduler_data:/data' compose.yaml
+          grep -Fq 'name: pasarguard-node-scheduler-data' compose.yaml
 
   publish:
-    name: Publish tested image to GHCR
+    name: Build once and publish to GHCR
     needs: test
-    if: github.event_name != 'pull_request'
+    # Never publish images for PRs. Publishing requires a tested main commit.
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
-      - name: Sign in to GitHub Container Registry
-        uses: docker/login-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: Authenticate to GHCR
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Generate immutable and branch image tags
+      - name: Generate main, latest and immutable SHA tags
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
+            type=raw,value=main
+            type=raw,value=latest
             type=sha,prefix=sha-,format=long
-            type=raw,value=development,enable=${{ github.ref == 'refs/heads/development' }}
-            type=raw,value=main,enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
-      - name: Build and publish Docker image
-        id: build
-        uses: docker/build-push-action@v6
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: Build and push tested application image
+        uses: docker/build-push-action@v7
         with:
           context: .
           push: true
+          platforms: linux/amd64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-
-  deploy:
-    name: Deploy published commit to server
-    needs: publish
-    # Off until the owner configures SSH and explicitly enables the repository variable.
-    if: github.event_name == 'push' && vars.AUTO_DEPLOY_ENABLED == 'true'
-    runs-on: ubuntu-latest
-    environment:
-      name: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
-    concurrency:
-      group: pasarguard-deploy-${{ github.ref_name }}
-      cancel-in-progress: false
-    permissions:
-      contents: read
-    env:
-      DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
-      DEPLOY_USER: ${{ vars.DEPLOY_USER }}
-      DEPLOY_PORT: ${{ vars.DEPLOY_PORT }}
-      DEPLOY_PATH: ${{ vars.DEPLOY_PATH }}
-      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-      DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Validate deployment config and create SSH credentials
-        shell: bash
-        run: |
-          set -euo pipefail
-          [[ -n "$DEPLOY_SSH_KEY" && -n "$DEPLOY_KNOWN_HOSTS" ]]
-          [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9.-]+$ ]]
-          [[ "$DEPLOY_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]]
-          [[ "$DEPLOY_PATH" =~ ^/opt/[a-zA-Z0-9/_-]+$ ]]
-          [[ "${DEPLOY_PORT:-22}" =~ ^[0-9]+$ ]]
-          umask 077
-          mkdir -p "$RUNNER_TEMP/deploy-ssh"
-          printf '%s\n' "$DEPLOY_SSH_KEY" > "$RUNNER_TEMP/deploy-ssh/key"
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$RUNNER_TEMP/deploy-ssh/known_hosts"
-      - name: Pull exact image and update only this service
-        shell: bash
-        run: |
-          set -euo pipefail
-          ssh -i "$RUNNER_TEMP/deploy-ssh/key" \
-            -o BatchMode=yes \
-            -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile="$RUNNER_TEMP/deploy-ssh/known_hosts" \
-            -p "${DEPLOY_PORT:-22}" \
-            "$DEPLOY_USER@$DEPLOY_HOST" \
-            "bash -s -- '$GITHUB_REF_NAME' '$GITHUB_SHA' '$DEPLOY_PATH'" \
-            < scripts/deploy.sh
+      - name: Confirm immutable image was published
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}:sha-${{ github.sha }}
+        run: docker buildx imagetools inspect "$IMAGE"
