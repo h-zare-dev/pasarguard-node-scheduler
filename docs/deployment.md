@@ -4,11 +4,11 @@ GitHub Actions owns **all builds**. A production Ubuntu server only needs Docker
 
 ## Clean installation (new server)
 
-Keep precisely these two files under `/opt/pasarguard-scheduler`:
+Keep precisely these two files under `/opt/pasarguard-node-scheduler`:
 
 ```bash
-install -d -m 700 /opt/pasarguard-scheduler
-cd /opt/pasarguard-scheduler
+install -d -m 700 /opt/pasarguard-node-scheduler
+cd /opt/pasarguard-node-scheduler
 curl -fsSL https://raw.githubusercontent.com/h-zare-dev/pasarguard-node-scheduler/main/compose.yaml -o compose.yaml
 nano .env
 chmod 600 .env
@@ -40,18 +40,15 @@ The initial schedule defaults to `Asia/Tehran`, 02:00–07:00 coefficient `0` an
 
 **Read before proceeding:** the previous deployment has `/opt/pasarguard-node-scheduler/.env`, a bind-mounted `data/` directory, and a LIVE scheduler. The SQLite database must be migrated to the new named Docker volume. If the older image has not yet imported the legacy environment settings, those values must remain in `.env` for the **first startup of the upgraded image**. Otherwise current LIVE permissions and node/schedule settings may be lost.
 
-### A. Prepare a minimal runtime directory (do not delete old files)
+### A. Keep the existing directory and `.env` (do not delete anything yet)
 
 ```bash
-install -d -m 700 /opt/pasarguard-scheduler
-curl -fsSL https://raw.githubusercontent.com/h-zare-dev/pasarguard-node-scheduler/main/compose.yaml \
-  -o /opt/pasarguard-scheduler/compose.yaml
-cp -p /opt/pasarguard-node-scheduler/.env /opt/pasarguard-scheduler/.env
-chmod 600 /opt/pasarguard-scheduler/.env
-nano /opt/pasarguard-scheduler/.env
+cd /opt/pasarguard-node-scheduler
+nano .env
+chmod 600 .env
 ```
 
-Add `TELEGRAM_OWNER_ID=YOUR_NUMERIC_ID` if missing. **Keep the existing panel URL, node, schedule, and legacy LIVE confirmation values for this first run.** If the old file contains `SCHEDULER_IMAGE`, ensure it points to `ghcr.io/h-zare-dev/pasarguard-node-scheduler:main`, or remove that line. Other old settings are only used for one-time migration.
+Add `TELEGRAM_OWNER_ID=YOUR_NUMERIC_ID` if missing. **Keep the existing panel URL, node, schedule, and legacy LIVE confirmation values for this first run.** If the old file contains `SCHEDULER_IMAGE`, ensure it points to `ghcr.io/h-zare-dev/pasarguard-node-scheduler:main`, or remove that line. Other old settings are only used for one-time migration. The directory stays `/opt/pasarguard-node-scheduler` throughout.
 
 ### B. Stop the old container and migrate its SQLite data
 
@@ -75,12 +72,16 @@ docker run --rm --user 0:0 \
   'test -f /from/scheduler.sqlite; cp -a /from/. /to/; chown -R 1000:1000 /to; chmod 700 /to; chmod 600 /to/scheduler.sqlite'
 ```
 
-The one-off Alpine container **copies** the stopped database and exits. It does not build the scheduler, expose a port or start a second bot. Do not remove the old directory yet: it is your local recovery copy during the cutover.
+The one-off Alpine container **copies** the stopped database and exits. It does not build the scheduler, expose a port or start a second bot. Keep the existing `data/` directory as your recovery copy during the cutover.
 
-### C. Start the GHCR image in the minimal directory
+### C. Replace only the Compose file and pull the GHCR image
 
 ```bash
-cd /opt/pasarguard-scheduler
+cd /opt/pasarguard-node-scheduler
+curl -fsSL https://raw.githubusercontent.com/h-zare-dev/pasarguard-node-scheduler/main/compose.yaml \
+  -o compose.yaml.next
+docker compose -f compose.yaml.next config --quiet
+mv -- compose.yaml.next compose.yaml
 docker compose config --quiet
 docker compose pull scheduler
 docker compose up -d --no-deps --force-recreate --wait scheduler
@@ -90,28 +91,45 @@ docker compose logs --tail=60 scheduler
 
 Check `/settings` in Telegram before removing any legacy env values. Confirm the actual panel URL, node identity, coefficients, schedule, admins, alerts and **LIVE/DRY-RUN** mode. The new code migrates legacy env settings to the copied SQLite database once. If the old bot was LIVE but the new bot is DRY-RUN, inspect the original LIVE confirmation in the old `.env` and enable LIVE deliberately from the Owner menu only after checking the target. Never run old and new bot containers simultaneously with the same Telegram token.
 
-### D. Reduce `.env` to three secrets and retire old source
+### D. Reduce `.env` to three secrets and clean the same directory
 
 Only **after** the new bot is healthy and its settings are verified:
 
 ```bash
-cd /opt/pasarguard-scheduler
+cd /opt/pasarguard-node-scheduler
 nano .env
 chmod 600 .env
 docker compose up -d --no-deps --force-recreate --wait scheduler
 docker compose logs --tail=40 scheduler
 ```
 
-Remove all old optional `PANEL_BASE_URL`, `DRY_RUN`, schedule, node and allowlist lines from the **new** `.env`, keeping `TELEGRAM_BOT_TOKEN`, `PANEL_API_KEY` and `TELEGRAM_OWNER_ID`. The database is already authoritative for everything else. This restart verifies that the new minimal file is sufficient.
+Remove all old optional `PANEL_BASE_URL`, `DRY_RUN`, schedule, node and allowlist lines from `.env`, keeping `TELEGRAM_BOT_TOKEN`, `PANEL_API_KEY` and `TELEGRAM_OWNER_ID`. The database is already authoritative for everything else. This restart verifies that the minimal file is sufficient.
 
-The old `/opt/pasarguard-node-scheduler` checkout is no longer required for operation. **After** confirming the new runtime works (and after ensuring any old `pasarguard-scheduler-update.timer` is disabled), you can archive or separately remove that exact old directory. Do not delete the active `/opt/pasarguard-scheduler` directory or the Docker named volume. Deleting the old checkout also deletes its local source copy and old bind-mounted database; it cannot be recovered unless you retained a backup.
+**Only after checking that the bot is healthy, the Telegram settings are correct, and the named volume contains the database**, disable any old scheduler source updater and remove the obsolete tracked source items from the **same directory**. The following is a destructive, final cleanup; the old bind-mounted database in `data/` will no longer be recoverable unless you separately preserved a copy:
+
+```bash
+cd /opt/pasarguard-node-scheduler
+systemctl disable --now pasarguard-scheduler-update.timer 2>/dev/null || true
+docker compose ps
+docker volume inspect pasarguard-node-scheduler-data
+docker run --rm -v pasarguard-node-scheduler-data:/data:ro \
+  alpine:3.20 test -s /data/scheduler.sqlite
+
+# Run ONLY after the healthy new deployment and volume migration are confirmed:
+rm -r -- .git .github src test docs scripts systemd data
+rm -- Dockerfile README.md package.json .dockerignore .gitignore .env.example
+
+ls -la /opt/pasarguard-node-scheduler
+```
+
+The directory is **never renamed or deleted**. Its final required contents are just `compose.yaml` and `.env`. If the actual directory contains any additional items, inspect them individually before cleanup. Do not delete the active Docker named volume.
 
 ## Updates: pull only
 
 After a new successful `main` GitHub Actions release:
 
 ```bash
-cd /opt/pasarguard-scheduler
+cd /opt/pasarguard-node-scheduler
 docker compose pull scheduler
 docker compose up -d --no-deps --wait scheduler
 docker compose ps
@@ -125,7 +143,7 @@ GHCR must be readable by the server. For a private GitHub package, authenticate 
 ## Operations and rollback
 
 ```bash
-cd /opt/pasarguard-scheduler
+cd /opt/pasarguard-node-scheduler
 docker compose ps
 docker compose logs --tail=80 scheduler
 docker volume inspect pasarguard-node-scheduler-data

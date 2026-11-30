@@ -7,7 +7,7 @@ A lightweight **Node.js 24 + SQLite + Telegram** controller for PasarGuard. Sche
 The production server needs **no Git checkout, source code, Dockerfile, Node.js installation, build scripts, or GitHub Actions runner**. It only needs:
 
 ```text
-/opt/pasarguard-scheduler/
+/opt/pasarguard-node-scheduler/
   compose.yaml     # Pull the GHCR image; never build locally
   .env             # Three server-only secrets
 ```
@@ -27,13 +27,13 @@ The tokens and immutable Owner ID **never appear in Telegram menus or SQLite**. 
 To start or update the service after GitHub Actions publishes a new main image:
 
 ```bash
-cd /opt/pasarguard-scheduler
+cd /opt/pasarguard-node-scheduler
 docker compose pull scheduler
 docker compose up -d --no-deps --wait scheduler
 docker compose ps
 ```
 
-For the one-time fresh installation, obtaining just `compose.yaml`, safely migrating an existing LIVE install on `fair-bots`, and removing old source files, see [docs/deployment.md](docs/deployment.md). **Existing users must migrate the old bind-mounted database and legacy `.env` settings before removing their old project directory.**
+For the one-time fresh installation, obtaining just `compose.yaml`, safely migrating an existing LIVE install on `fair-bots`, and removing old source files **without renaming the directory**, see [docs/deployment.md](docs/deployment.md). **Existing users must migrate the old bind-mounted database and legacy `.env` settings before deleting old source files.**
 
 ## GitHub Actions: test, build, publish
 
