@@ -15,10 +15,10 @@ if [[ "$(git branch --show-current)" != 'main' ]]; then
   echo 'REFUSED: auto-update only supports a checked-out main branch' >&2
   exit 2
 fi
-if [[ ! -f .env ]] ||
-   [[ "$(grep -c '^SCHEDULER_IMAGE=' .env || true)" != 1 ]] ||
-   ! grep -qx "SCHEDULER_IMAGE=$image" .env; then
-  echo 'REFUSED: .env must exist and select the main GHCR image' >&2
+image_lines="$(grep -c '^SCHEDULER_IMAGE=' .env 2>/dev/null || true)"
+if [[ ! -f .env ]] || [[ "$image_lines" -gt 1 ]] ||
+   { [[ "$image_lines" == 1 ]] && ! grep -qx "SCHEDULER_IMAGE=$image" .env; }; then
+  echo 'REFUSED: .env must select the main GHCR image (or omit SCHEDULER_IMAGE)' >&2
   exit 2
 fi
 

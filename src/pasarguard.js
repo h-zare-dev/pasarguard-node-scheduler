@@ -13,11 +13,17 @@ export class PasarGuardClient {
   }
 
   async request(method, body) {
+    if (!this.config.panelBaseUrl) throw new PanelError('Panel URL not configured; open Bot Settings');
+    if (!Number.isSafeInteger(this.config.target.id) || !this.config.target.name ||
+        !Number.isSafeInteger(this.config.target.coreConfigId)) {
+      throw new PanelError('Target node not configured; open Bot Settings');
+    }
     const path = `/api/node/${this.config.target.id}`;
     let response;
     try {
       response = await this.fetcher(`${this.config.panelBaseUrl}${path}`, {
         method,
+        redirect: 'error', // Never forward the private X-Api-Key header to a redirect target.
         headers: {
           'X-Api-Key': this.config.panelApiKey,
           ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
@@ -56,7 +62,7 @@ export class PasarGuardClient {
   }
 
   async updateCoefficient(value) {
-    if (value !== 0 && value !== 1) throw new PanelError('Unsupported coefficient');
+    if (!Number.isFinite(value) || value < 0 || value > 10) throw new PanelError('Unsupported coefficient');
     // A fresh read immediately before each write prevents acting on a changed node identity.
     await this.getNode();
     return this.validateNode(await this.request('PUT', { usage_coefficient: value }));

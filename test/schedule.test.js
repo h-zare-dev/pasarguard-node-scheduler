@@ -27,3 +27,15 @@ test('normal window spans midnight; override expires at 02:00 or 07:00', () => {
   settings.set('automation_enabled', 'false');
   assert.equal(desiredCoefficient(atTehran(2, 0, 18), store).enabled, false);
 });
+
+test('owner-set midnight-spanning night window and coefficients respect another time zone', () => {
+  const schedule = { timezone: 'UTC', nightStart: '23:00', nightEnd: '06:00',
+    nightCoefficient: 0.5, normalCoefficient: 2 };
+  const previousNight = scheduleAt(new Date('2026-11-17T23:10:00Z'), schedule);
+  const afterMidnight = scheduleAt(new Date('2026-11-18T04:00:00Z'), schedule);
+  const day = scheduleAt(new Date('2026-11-18T06:00:00Z'), schedule);
+  assert.equal(previousNight.coefficient, 0.5);
+  assert.equal(previousNight.windowKey, afterMidnight.windowKey);
+  assert.equal(day.coefficient, 2);
+  assert.notEqual(day.windowKey, previousNight.windowKey);
+});

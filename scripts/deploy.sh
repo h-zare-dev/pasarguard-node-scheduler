@@ -24,14 +24,9 @@ if [[ "$(git -C "$deploy_dir" branch --show-current)" != "$branch" ]]; then
   exit 2
 fi
 
-# Automated deploy must not silently turn on live PasarGuard writes.
-# A live-mode rollout needs a second, explicit marker placed by the owner.
-dry_run_count="$(grep -c '^DRY_RUN=' "$deploy_dir/.env" || true)"
-if { [[ "$dry_run_count" != '1' ]] || ! grep -qx 'DRY_RUN=true' "$deploy_dir/.env"; } &&
-   [[ ! -f "$deploy_dir/.auto-deploy-live-approved" ]]; then
-  echo 'Automated deployment blocked: dry-run not confirmed and no owner approval marker' >&2
-  exit 2
-fi
+# Starting with config v2, LIVE approval is a one-time Owner-only Telegram
+# confirmation persisted in SQLite. Deployment never changes that setting.
+# The checked-out code only needs the three server-only .env credentials.
 
 git -C "$deploy_dir" fetch origin "$branch"
 git -C "$deploy_dir" merge --ff-only FETCH_HEAD
